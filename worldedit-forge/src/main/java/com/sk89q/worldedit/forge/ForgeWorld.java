@@ -387,9 +387,7 @@ public class ForgeWorld extends AbstractWorld {
             BlockStateHolder<?> state = ForgeAdapter.adapt(chunk.getBlockState(pos));
             BlockEntity blockEntity = chunk.getBlockEntity(pos);
             if (blockEntity != null) {
-                net.minecraft.nbt.CompoundTag tag = new net.minecraft.nbt.CompoundTag();
-                blockEntity.save(tag);
-                state = state.toBaseBlock(NBTConverter.fromNative(tag));
+                state = state.toBaseBlock(NBTConverter.fromNative(blockEntity.saveWithFullMetadata()));
             }
             extent.setBlock(vec, state.toBaseBlock());
 
@@ -434,9 +432,6 @@ public class ForgeWorld extends AbstractWorld {
             case WARPED_FUNGUS -> TreeFeatures.WARPED_FUNGUS;
             case CRIMSON_FUNGUS -> TreeFeatures.CRIMSON_FUNGUS;
             case CHORUS_PLANT -> EndFeatures.CHORUS_PLANT;
-            case MANGROVE -> TreeFeatures.MANGROVE;
-            case TALL_MANGROVE -> TreeFeatures.TALL_MANGROVE;
-            case CHERRY -> TreeFeatures.CHERRY;
             case RANDOM -> createTreeFeatureGenerator(TreeType.values()[ThreadLocalRandom.current().nextInt(TreeType.values().length)]);
             default -> null;
         };
@@ -598,8 +593,8 @@ public class ForgeWorld extends AbstractWorld {
     public List<? extends Entity> getEntities(Region region) {
         final ServerLevel world = getWorld();
         AABB box = new AABB(
-            ForgeAdapter.toVec3(region.getMinimumPoint()),
-            ForgeAdapter.toVec3(region.getMaximumPoint().add(BlockVector3.ONE))
+            ForgeAdapter.toBlockPos(region.getMinimumPoint()),
+            ForgeAdapter.toBlockPos(region.getMaximumPoint().add(BlockVector3.ONE))
         );
         List<net.minecraft.world.entity.Entity> nmsEntities = world.getEntities(
             (net.minecraft.world.entity.Entity) null,

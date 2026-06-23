@@ -33,6 +33,6 @@ class ForgeWatchdog implements Watchdog {
 
     @Override
     public void tick() {
-        server.nextTickTimeNanos = Util.getNanos();
+        server.nextTickTime = Util.getMillis();
     }
 }

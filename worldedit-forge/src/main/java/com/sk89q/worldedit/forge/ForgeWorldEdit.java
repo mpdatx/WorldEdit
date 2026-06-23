@@ -31,9 +31,10 @@ import com.sk89q.worldedit.event.platform.SessionIdleEvent;
 import com.sk89q.worldedit.extension.platform.Capability;
 import com.sk89q.worldedit.extension.platform.Platform;
 import com.sk89q.worldedit.extension.platform.PlatformManager;
+import com.sk89q.worldedit.forge.net.handler.InternalPacketHandler;
 import com.sk89q.worldedit.forge.net.handler.WECUIPacketHandler;
+import com.sk89q.worldedit.forge.net.packet.LeftClickAirEventMessage;
 import com.sk89q.worldedit.internal.anvil.ChunkDeleter;
-import com.sk89q.worldedit.internal.event.InteractionDebouncer;
 import com.sk89q.worldedit.internal.util.LogManagerCompat;
 import com.sk89q.worldedit.util.Direction;
 import com.sk89q.worldedit.util.Location;
@@ -44,7 +45,6 @@ import com.sk89q.worldedit.world.entity.EntityType;
 import com.sk89q.worldedit.world.item.ItemCategory;
 import com.sk89q.worldedit.world.item.ItemType;
 import net.minecraft.commands.CommandSourceStack;
-import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
@@ -52,12 +52,12 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.TagKey;
 import net.minecraft.world.InteractionHand;
-import net.minecraft.world.entity.player.Player;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.CommandEvent;
 import net.minecraftforge.event.RegisterCommandsEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.event.entity.player.PlayerInteractEvent;
+import net.minecraftforge.event.entity.player.PlayerInteractEvent.LeftClickEmpty;
 import net.minecraftforge.event.server.ServerAboutToStartEvent;
 import net.minecraftforge.event.server.ServerStartedEvent;
 import net.minecraftforge.event.server.ServerStoppingEvent;
@@ -71,6 +71,7 @@ import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.event.lifecycle.FMLCommonSetupEvent;
 import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
 import net.minecraftforge.fml.loading.FMLPaths;
+import net.minecraftforge.network.NetworkConstants;
 import net.minecraftforge.registries.ForgeRegistries;
 import org.apache.logging.log4j.Logger;
 import org.enginehub.piston.Command;
@@ -82,12 +83,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.List;
-import java.util.Optional;
 import java.util.Set;
 import java.util.function.Supplier;
 
 import static com.google.common.base.Preconditions.checkNotNull;
-import static com.sk89q.worldedit.forge.ForgeAdapter.adaptCommandSource;
 import static com.sk89q.worldedit.forge.ForgeAdapter.adaptPlayer;
 import static com.sk89q.worldedit.internal.anvil.ChunkDeleter.DELCHUNKS_FILE_NAME;
 
@@ -105,7 +104,6 @@ public class ForgeWorldEdit {
 
     public static ForgeWorldEdit inst;
 
-    private InteractionDebouncer debouncer;
     private ForgePlatform platform;
     private ForgeConfiguration config;
     private Path workingDir;
@@ -129,7 +127,7 @@ public class ForgeWorldEdit {
                     ModLoadingContext.get(),
                     IExtensionPoint.DisplayTest.class,
                     (Supplier<?>) () -> new IExtensionPoint.DisplayTest(
-                        () -> IExtensionPoint.DisplayTest.IGNORESERVERONLY,
+                        () -> NetworkConstants.IGNORESERVERONLY,
                         (a, b) -> true
                     )
                 );
@@ -154,13 +152,13 @@ public class ForgeWorldEdit {
         setupPlatform();
 
         WECUIPacketHandler.init();
+        InternalPacketHandler.init();
 
         LOGGER.info("WorldEdit for Forge (version " + getInternalVersion() + ") is loaded");
     }
 
     private void setupPlatform() {
         this.platform = new ForgePlatform(this);
-        debouncer = new InteractionDebouncer(platform);
 
         WorldEdit.getInstance().getPlatformManager().register(platform);
 
@@ -174,6 +172,7 @@ public class ForgeWorldEdit {
     }
 
     // TODO clean this up once Forge adds a proper API for this
+    @SuppressWarnings("deprecation")
     private void setupRegistries(MinecraftServer server) {
         // Blocks
         for (ResourceLocation name : ForgeRegistries.BLOCKS.getKeys()) {
@@ -260,107 +259,71 @@ public class ForgeWorldEdit {
         WorldEdit.getInstance().getEventBus().post(new PlatformReadyEvent(platform));
     }
 
-    private boolean skipEvents() {
-        return platform == null || !platform.isHookingEvents();
-    }
-
-    private boolean skipInteractionEvent(Player player, InteractionHand hand) {
-        return skipEvents() || hand != InteractionHand.MAIN_HAND || player.level().isClientSide || !(player instanceof ServerPlayer);
-    }
-
     @SubscribeEvent
-    public void onLeftClickBlock(PlayerInteractEvent.LeftClickBlock event) {
-        if (skipInteractionEvent(event.getEntity(), event.getHand()) || event.getUseItem() == Event.Result.DENY) {
+    public void onPlayerInteract(PlayerInteractEvent event) {
+        if (platform == null) {
             return;
         }
 
-        ServerPlayer playerEntity = (ServerPlayer) event.getEntity();
+        if (!platform.isHookingEvents()) {
+            return; // We have to be told to catch these events
+        }
+
+        if (event.getLevel().isClientSide && event instanceof LeftClickEmpty) {
+            // catch LCE, pass it to server
+            InternalPacketHandler.getHandler().sendToServer(LeftClickAirEventMessage.INSTANCE);
+            return;
+        }
+
+        boolean isLeftDeny = event instanceof PlayerInteractEvent.LeftClickBlock lcb
+            && lcb.getUseItem() == Event.Result.DENY;
+        boolean isRightDeny = event instanceof PlayerInteractEvent.RightClickBlock rcb
+            && rcb.getUseItem() == Event.Result.DENY;
+        if (isLeftDeny || isRightDeny || event.getEntity().level().isClientSide || event.getHand() == InteractionHand.OFF_HAND) {
+            return;
+        }
+
         WorldEdit we = WorldEdit.getInstance();
-        ForgePlayer player = adaptPlayer(playerEntity);
-        ForgeWorld world = getWorld((ServerLevel) playerEntity.level());
+        ForgePlayer player = adaptPlayer((ServerPlayer) event.getEntity());
+        ForgeWorld world = getWorld((ServerLevel) event.getEntity().level());
         Direction direction = ForgeAdapter.adaptEnumFacing(event.getFace());
 
-        BlockPos blockPos = event.getPos();
-        Location pos = new Location(world, blockPos.getX(), blockPos.getY(), blockPos.getZ());
+        if (event instanceof PlayerInteractEvent.LeftClickEmpty) {
+            we.handleArmSwing(player); // this event cannot be canceled
+        } else if (event instanceof PlayerInteractEvent.LeftClickBlock) {
+            Location pos = new Location(world, event.getPos().getX(), event.getPos().getY(), event.getPos().getZ());
 
-        boolean result = we.handleBlockLeftClick(player, pos, direction) || we.handleArmSwing(player);
-        debouncer.setLastInteraction(player, result);
-
-        if (result) {
-            event.setCanceled(true);
-        }
-    }
-
-    @SubscribeEvent
-    public void onRightClickBlock(PlayerInteractEvent.RightClickBlock event) {
-        if (skipInteractionEvent(event.getEntity(), event.getHand()) || event.getUseItem() == Event.Result.DENY) {
-            return;
-        }
-
-        ServerPlayer playerEntity = (ServerPlayer) event.getEntity();
-        WorldEdit we = WorldEdit.getInstance();
-        ForgePlayer player = adaptPlayer(playerEntity);
-        ForgeWorld world = getWorld((ServerLevel) playerEntity.level());
-        Direction direction = ForgeAdapter.adaptEnumFacing(event.getFace());
-
-        BlockPos blockPos = event.getPos();
-        Location pos = new Location(world, blockPos.getX(), blockPos.getY(), blockPos.getZ());
-
-        boolean result = we.handleBlockRightClick(player, pos, direction) || we.handleRightClick(player);
-        debouncer.setLastInteraction(player, result);
-
-        if (result) {
-            event.setCanceled(true);
-        }
-    }
-
-    public void onLeftClickAir(ServerPlayer playerEntity, InteractionHand hand) {
-        if (skipInteractionEvent(playerEntity, hand)) {
-            return;
-        }
-
-        WorldEdit we = WorldEdit.getInstance();
-        ForgePlayer player = adaptPlayer(playerEntity);
-
-        Optional<Boolean> previousResult = debouncer.getDuplicateInteractionResult(player);
-        if (previousResult.isPresent()) {
-            return;
-        }
-
-        boolean result = we.handleArmSwing(player);
-        debouncer.setLastInteraction(player, result);
-    }
-
-    @SubscribeEvent
-    public void onRightClickItem(PlayerInteractEvent.RightClickItem event) {
-        if (skipInteractionEvent(event.getEntity(), event.getHand())) {
-            return;
-        }
-
-        ServerPlayer playerEntity = (ServerPlayer) event.getEntity();
-        WorldEdit we = WorldEdit.getInstance();
-        ForgePlayer player = adaptPlayer(playerEntity);
-
-        Optional<Boolean> previousResult = debouncer.getDuplicateInteractionResult(player);
-        if (previousResult.isPresent()) {
-            if (previousResult.get()) {
+            if (we.handleBlockLeftClick(player, pos, direction)) {
                 event.setCanceled(true);
             }
-            return;
-        }
 
-        boolean result = we.handleRightClick(player);
-        debouncer.setLastInteraction(player, result);
+            if (we.handleArmSwing(player)) {
+                event.setCanceled(true);
+            }
+        } else if (event instanceof PlayerInteractEvent.RightClickBlock) {
+            Location pos = new Location(world, event.getPos().getX(), event.getPos().getY(), event.getPos().getZ());
 
-        if (result) {
-            event.setCanceled(true);
+            if (we.handleBlockRightClick(player, pos, direction)) {
+                event.setCanceled(true);
+            }
+
+            if (we.handleRightClick(player)) {
+                event.setCanceled(true);
+            }
+        } else if (event instanceof PlayerInteractEvent.RightClickItem) {
+            if (we.handleRightClick(player)) {
+                event.setCanceled(true);
+            }
         }
     }
 
     @SubscribeEvent
     public void onCommandEvent(CommandEvent event) throws CommandSyntaxException {
         ParseResults<CommandSourceStack> parseResults = event.getParseResults();
-        if (parseResults.getContext().getSource().getEntity() instanceof ServerPlayer player && player.level().isClientSide) {
+        if (!(parseResults.getContext().getSource().getEntity() instanceof ServerPlayer player)) {
+            return;
+        }
+        if (player.level().isClientSide) {
             return;
         }
         if (parseResults.getContext().getCommand() != CommandWrapper.FAKE_COMMAND) {
@@ -368,7 +331,7 @@ public class ForgeWorldEdit {
         }
         event.setCanceled(true);
         WorldEdit.getInstance().getEventBus().post(new com.sk89q.worldedit.event.platform.CommandEvent(
-            adaptCommandSource(parseResults.getContext().getSource()),
+            adaptPlayer(parseResults.getContext().getSource().getPlayerOrException()),
             "/" + parseResults.getReader().getString()
         ));
     }
@@ -376,8 +339,6 @@ public class ForgeWorldEdit {
     @SubscribeEvent
     public void onPlayerLogOut(PlayerEvent.PlayerLoggedOutEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) {
-            debouncer.clearInteraction(adaptPlayer(player));
-
             WorldEdit.getInstance().getEventBus()
                 .post(new SessionIdleEvent(new ForgePlayer.SessionKeyImpl(player)));
         }

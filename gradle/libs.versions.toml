@@ -95,6 +95,7 @@ fabric-loader = "net.fabricmc:fabric-loader:0.19.3"
 fabric-permissions-api = "me.lucko:fabric-permissions-api:0.7.0"
 
 neoforge = "net.neoforged:neoforge:26.2.0.1-beta"
+forge = "net.minecraftforge:forge:1.20.1-47.3.12"
 
 # Mojang-provided libraries, CHECK AGAINST MINECRAFT for versions
 guava = "com.google.guava:guava:33.6.0-jre!!"
